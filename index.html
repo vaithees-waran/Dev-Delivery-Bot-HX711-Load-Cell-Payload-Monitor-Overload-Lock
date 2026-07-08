@@ -1,0 +1,164 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>LinkX Delivery Bot</title>
+<style>
+  :root{--bg:#0d1117; --card:#161b22; --accent:#00c9a7; --accent2:#ff4d4d; --warn:#f5a623;
+        --text:#e6edf3; --muted:#8b949e; --border:#2d333b;}
+  *{box-sizing:border-box; -webkit-tap-highlight-color:transparent;}
+  body{margin:0; background:var(--bg); color:var(--text); font-family:-apple-system,'Segoe UI',Roboto,sans-serif; padding:14px 14px 40px; user-select:none;}
+  h1{font-size:1.25rem; margin:6px 0 2px;}
+  .sub{color:var(--muted); font-size:.8rem; margin-bottom:14px;}
+  .status-row{display:flex; align-items:center; gap:10px; margin-bottom:14px;}
+  .dot{width:12px;height:12px;border-radius:50%;background:var(--muted);transition:.3s;}
+  .dot.on{background:var(--accent); box-shadow:0 0 8px var(--accent);}
+  .dot.warn{background:var(--warn); box-shadow:0 0 8px var(--warn); animation:pulse .7s infinite;}
+  @keyframes pulse{0%{opacity:1}50%{opacity:.4}100%{opacity:1}}
+  .card{background:var(--card); border:1px solid var(--border); border-radius:14px; padding:14px; margin-bottom:14px;}
+  .card h2{font-size:.85rem; text-transform:uppercase; letter-spacing:.05em; color:var(--muted); margin:0 0 10px;}
+  .gauge-wrap{display:flex; align-items:center; justify-content:space-between;}
+  .gauge-val{font-size:2.2rem; font-weight:700;}
+  .gauge-unit{color:var(--muted); font-size:.9rem;}
+  .bar-track{height:10px; background:#21262d; border-radius:6px; overflow:hidden; margin-top:10px;}
+  .bar-fill{height:100%; background:linear-gradient(90deg,var(--accent),#3ddc97); width:0%; transition:width .2s;}
+  .bar-fill.over{background:linear-gradient(90deg,var(--warn),var(--accent2));}
+  .lock-banner{display:none; background:#3a2a10; border:1px solid var(--warn); color:var(--warn); padding:10px; border-radius:10px; font-size:.85rem; margin-bottom:12px; text-align:center; font-weight:700;}
+  .lock-banner.show{display:block;}
+  .row2{display:flex; gap:10px;}
+  .row2 button{flex:1; padding:12px; border-radius:10px; border:1px solid var(--border); background:#21262d; color:#fff; font-size:.9rem;}
+  .row2 button.active{background:var(--accent); color:#04302a; border-color:var(--accent);}
+  .pad{display:grid; grid-template-columns:repeat(3,1fr); gap:8px; max-width:320px; margin:0 auto;}
+  .pad button{padding:20px 0; font-size:1.4rem; border:none; border-radius:12px; color:#fff; background:#21262d; border:1px solid var(--border); transition:.1s;}
+  .pad button:disabled{opacity:.3;}
+  .pad button:active:not(:disabled){transform:scale(.93); background:var(--accent); color:#04302a;}
+  .pad .stop{background:var(--accent2); grid-column:2;}
+  input[type="range"],input[type="number"]{width:100%; accent-color:var(--accent); background:#21262d; color:#fff; border:1px solid var(--border); border-radius:8px; padding:8px;}
+  .calib-row{display:flex; gap:8px; margin-top:8px;}
+  .calib-row button{flex:1; padding:10px; border-radius:8px; border:1px solid var(--border); background:#21262d; color:#fff;}
+  .log{max-height:130px; overflow-y:auto; font-size:.78rem; color:var(--muted); font-family:monospace;}
+  .log div{padding:3px 0; border-bottom:1px dashed var(--border);}
+  a.dl{color:var(--accent); font-size:.8rem; text-decoration:none;}
+</style>
+</head>
+<body>
+
+<h1>📦 LinkX Delivery Bot</h1>
+<div class="sub">Load-Cell Payload Monitor · ESP32-S3</div>
+
+<div class="status-row">
+  <div id="wsDot" class="dot"></div><span id="wsText">Connecting…</span>
+</div>
+
+<div id="lockBanner" class="lock-banner">⚠ OVERLOAD — Motors locked</div>
+
+<div class="card">
+  <h2>Payload Weight</h2>
+  <div class="gauge-wrap">
+    <div><span id="weightVal" class="gauge-val">--</span><span class="gauge-unit"> g</span></div>
+  </div>
+  <div class="bar-track"><div id="weightBar" class="bar-fill"></div></div>
+  <div class="calib-row">
+    <button onclick="send('tare')">Tare / Zero</button>
+  </div>
+</div>
+
+<div class="card">
+  <h2>Calibrate with Known Weight</h2>
+  <input type="number" id="knownWeight" placeholder="e.g. 500 (grams)">
+  <div class="calib-row">
+    <button onclick="calibrate()">Place weight, then Calibrate</button>
+  </div>
+</div>
+
+<div class="card">
+  <h2>Overload Threshold: <span id="thVal">2000</span> g</h2>
+  <input type="range" min="100" max="5000" step="50" value="2000" id="thSlider" oninput="thPreview()" onchange="setThreshold()">
+</div>
+
+<div class="card">
+  <h2>Force Override (bypass lock)</h2>
+  <div class="row2">
+    <button id="overrideOffBtn" class="active" onclick="setOverride(false)">Locked when overloaded</button>
+    <button id="overrideOnBtn" onclick="setOverride(true)">Force drive anyway</button>
+  </div>
+</div>
+
+<div class="card">
+  <h2>Drive Control</h2>
+  <div class="pad" id="pad">
+    <div></div>
+    <button ontouchstart="hold('forward')" ontouchend="hold('stop')" onmousedown="hold('forward')" onmouseup="hold('stop')">▲</button>
+    <div></div>
+    <button ontouchstart="hold('left')" ontouchend="hold('stop')" onmousedown="hold('left')" onmouseup="hold('stop')">◀</button>
+    <button class="stop" onclick="send('stop')">■</button>
+    <button ontouchstart="hold('right')" ontouchend="hold('stop')" onmousedown="hold('right')" onmouseup="hold('stop')">▶</button>
+    <div></div>
+    <button ontouchstart="hold('backward')" ontouchend="hold('stop')" onmousedown="hold('backward')" onmouseup="hold('stop')">▼</button>
+    <div></div>
+  </div>
+</div>
+
+<div class="card">
+  <h2>Event Log <a class="dl" href="/log.csv" download>Download CSV</a></h2>
+  <div id="logBox" class="log"><div>Waiting for events…</div></div>
+</div>
+
+<script>
+let ws;
+function connect(){
+  ws = new WebSocket('ws://' + location.hostname + '/ws');
+  ws.onopen = () => setDot('on','Connected');
+  ws.onclose = () => { setDot('','Disconnected — retrying'); setTimeout(connect,1500); };
+  ws.onerror = () => ws.close();
+  ws.onmessage = (e) => {
+    try{
+      const d = JSON.parse(e.data);
+      if(d.weight !== undefined){
+        document.getElementById('weightVal').textContent = d.weight;
+        const th = parseInt(document.getElementById('thSlider').value);
+        const pct = Math.max(0, Math.min(100, (d.weight/th)*100));
+        const bar = document.getElementById('weightBar');
+        bar.style.width = pct + '%';
+        bar.classList.toggle('over', d.weight > th);
+      }
+      if(d.locked !== undefined){
+        document.getElementById('lockBanner').classList.toggle('show', d.locked);
+        setDot(d.locked ? 'warn':'on', d.locked ? 'Overload!' : 'Connected');
+        document.querySelectorAll('#pad button').forEach(b=>b.disabled = d.locked && !d.override);
+      }
+      if(d.event) addLog(d.event);
+      if(d.override !== undefined) syncOverride(d.override);
+    }catch(err){}
+  };
+}
+function setDot(cls,text){
+  document.getElementById('wsDot').className = 'dot'+(cls?' '+cls:'');
+  document.getElementById('wsText').textContent = text;
+}
+function send(cmd, val){ if(ws && ws.readyState===1) ws.send(JSON.stringify(val!==undefined?{cmd,value:val}:{cmd})); }
+function hold(cmd){ send(cmd); }
+function thPreview(){ document.getElementById('thVal').textContent = document.getElementById('thSlider').value; }
+function setThreshold(){ send('setThreshold', parseInt(document.getElementById('thSlider').value)); }
+function calibrate(){
+  const w = parseFloat(document.getElementById('knownWeight').value);
+  if(!w || w <= 0){ addLog('Enter a valid known weight first'); return; }
+  send('calibrate', w);
+}
+function setOverride(state){ send('setOverride', state); syncOverride(state); }
+function syncOverride(state){
+  document.getElementById('overrideOnBtn').classList.toggle('active', state);
+  document.getElementById('overrideOffBtn').classList.toggle('active', !state);
+}
+function addLog(text){
+  const box = document.getElementById('logBox');
+  if(box.children[0] && box.children[0].textContent === 'Waiting for events…') box.innerHTML='';
+  const line = document.createElement('div'); line.textContent = text;
+  box.prepend(line);
+  while(box.children.length > 30) box.removeChild(box.lastChild);
+}
+connect();
+</script>
+</body>
+</html>
